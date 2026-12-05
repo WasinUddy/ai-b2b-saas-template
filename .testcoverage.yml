@@ -1,4 +1,4 @@
-# Statement coverage gate for internal/service (business logic).
+# Statement coverage gate for internal/service, internal/handler, and internal/platform/gormrepo.
 profile: coverage.out
 
 threshold:
@@ -8,8 +8,8 @@ threshold:
 exclude:
   paths:
     - ^cmd/
-    - ^internal/handler/
     - ^internal/middleware/
     - ^internal/model/
     - ^internal/repository/
-    - ^internal/platform/
+    - ^internal/platform/config/
+    - ^internal/platform/database/

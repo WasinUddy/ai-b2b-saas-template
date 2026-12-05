@@ -1,4 +1,3 @@
-// Command openapi3 converts a Swagger 2.0 YAML file into a deterministic OpenAPI 3.0 YAML file.
 package main
 
 import (

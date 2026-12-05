@@ -7,31 +7,28 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 
+	"github.com/wasinuddy/ai-b2b-saas-template/internal/middleware"
 	"github.com/wasinuddy/ai-b2b-saas-template/internal/model"
 )
 
 const internalErrorMessage = "The server could not complete the request."
 
-// ErrorDetail is one field-level problem inside an error response.
 type ErrorDetail struct {
 	Field  string `json:"field,omitempty"`
 	Reason string `json:"reason"`
 }
 
-// ErrorBody is the stable error object returned to clients.
 type ErrorBody struct {
-	Code    string        `json:"code"`
-	Message string        `json:"message"`
-	Details []ErrorDetail `json:"details,omitempty"`
+	Code      string        `json:"code"`
+	Message   string        `json:"message"`
+	RequestID string        `json:"requestId,omitempty"`
+	Details   []ErrorDetail `json:"details,omitempty"`
 }
 
-// ErrorResponse is the envelope for every unsuccessful response.
 type ErrorResponse struct {
 	Error ErrorBody `json:"error"`
 }
 
-// APIError is a client-safe failure with an HTTP status and stable code.
-// Cause is logged but never sent to the client.
 type APIError struct {
 	Status  int
 	Code    string
@@ -59,23 +56,28 @@ func (e *APIError) Unwrap() error {
 	return e.Cause
 }
 
-// NewErrorHandler logs every failure once and renders it as ErrorResponse JSON.
-// 5xx failures log at error level, everything else at warn. Unknown errors are
-// replaced with a generic 500 message.
 func NewErrorHandler(log *slog.Logger) fiber.ErrorHandler {
 	return func(c *fiber.Ctx, err error) error {
 		status, body := errorResponse(err)
+		reqID := middleware.RequestIDFromFiber(c)
+		if reqID != "" {
+			body.Error.RequestID = reqID
+		}
 		level := slog.LevelWarn
 		if status >= http.StatusInternalServerError {
 			level = slog.LevelError
 		}
-		log.LogAttrs(c.UserContext(), level, "request failed",
+		attrs := []slog.Attr{
 			slog.String("err", err.Error()),
 			slog.String("code", body.Error.Code),
 			slog.Int("status", status),
 			slog.String("method", c.Method()),
 			slog.String("path", c.Path()),
-		)
+		}
+		if reqID != "" {
+			attrs = append(attrs, slog.String("request_id", reqID))
+		}
+		log.LogAttrs(c.UserContext(), level, "request failed", attrs...)
 		return respond(c, status, body)
 	}
 }
@@ -87,6 +89,13 @@ func errorResponse(err error) (int, ErrorResponse) {
 			Code:    apiErr.Code,
 			Message: apiErr.Message,
 			Details: apiErr.Details,
+		}}
+	}
+
+	if errors.Is(err, model.ErrInvalidInput) {
+		return http.StatusBadRequest, ErrorResponse{Error: ErrorBody{
+			Code:    codeForStatus(http.StatusBadRequest),
+			Message: "The request is invalid.",
 		}}
 	}
 

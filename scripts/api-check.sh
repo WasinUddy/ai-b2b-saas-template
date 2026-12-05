@@ -28,7 +28,11 @@ go tool -modfile=tools/go.mod swag init -q \
   -o "$tmp/spec"
 diff -u api/swagger.yaml "$tmp/spec/swagger.yaml"
 
-go -C tools run ./cmd/openapi3 -in "$tmp/spec/swagger.yaml" -out "$tmp/spec/openapi.yaml"
+mkdir -p "$root/bin"
+if [[ ! -x "$root/bin/openapi3" ]]; then
+  go build -C "$root/tools" -o "$root/bin/openapi3" ./cmd/openapi3
+fi
+"$root/bin/openapi3" -in "$tmp/spec/swagger.yaml" -out "$tmp/spec/openapi.yaml"
 diff -u api/openapi.yaml "$tmp/spec/openapi.yaml"
 
 if [[ ! -d webui/node_modules ]]; then

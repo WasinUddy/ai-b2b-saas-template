@@ -10,12 +10,10 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
-// SSEWriter writes Server-Sent Events frames onto a streaming HTTP response.
 type SSEWriter struct {
 	bw *bufio.Writer
 }
 
-// Send encodes payload as JSON and writes a single SSE event frame.
 func (w *SSEWriter) Send(event string, payload any) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -24,7 +22,6 @@ func (w *SSEWriter) Send(event string, payload any) error {
 	return w.SendText(event, string(raw))
 }
 
-// SendText writes a named SSE event frame with a text payload and flushes it immediately.
 func (w *SSEWriter) SendText(event, data string) error {
 	if event != "" {
 		if _, err := fmt.Fprintf(w.bw, "event: %s\n", event); err != nil {
@@ -45,7 +42,6 @@ func (w *SSEWriter) SendText(event, data string) error {
 	return nil
 }
 
-// Comment writes an SSE keep-alive comment frame and flushes it immediately.
 func (w *SSEWriter) Comment(text string) error {
 	if _, err := fmt.Fprintf(w.bw, ": %s\n\n", text); err != nil {
 		return fmt.Errorf("write sse comment: %w", err)
@@ -56,9 +52,6 @@ func (w *SSEWriter) Comment(text string) error {
 	return nil
 }
 
-// streamSSE configures Server-Sent Events headers and runs write inside Fiber's
-// streaming body writer. Validate inputs and auth before calling streamSSE so
-// errors still return the standard JSON ErrorResponse.
 func streamSSE(c *fiber.Ctx, log *slog.Logger, write func(w *SSEWriter) error) error {
 	c.Set(fiber.HeaderContentType, "text/event-stream")
 	c.Set(fiber.HeaderCacheControl, "no-cache")

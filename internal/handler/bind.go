@@ -15,7 +15,7 @@ var validate = newValidator()
 func newValidator() *validator.Validate {
 	v := validator.New()
 	v.RegisterTagNameFunc(func(field reflect.StructField) string {
-		for _, key := range []string{"json", "query"} {
+		for _, key := range []string{"json", "query", "params"} {
 			name := strings.Split(field.Tag.Get(key), ",")[0]
 			if name != "" && name != "-" {
 				return name
@@ -35,6 +35,13 @@ func bindJSON(c *fiber.Ctx, dst any) error {
 
 func bindQuery(c *fiber.Ctx, dst any) error {
 	if err := c.QueryParser(dst); err != nil {
+		return invalidArgument(err)
+	}
+	return validateInput(dst)
+}
+
+func bindParams(c *fiber.Ctx, dst any) error {
+	if err := c.ParamsParser(dst); err != nil {
 		return invalidArgument(err)
 	}
 	return validateInput(dst)

@@ -1,4 +1,3 @@
-// Package apilint checks handler DTOs, swag annotations, and domain json tags.
 package apilint
 
 import (
@@ -14,15 +13,15 @@ import (
 	"golang.org/x/tools/go/ast/inspector"
 )
 
-// Analyzer enforces the API boundary between handlers and domain types.
 var Analyzer = &analysis.Analyzer{
 	Name:     "apilint",
-	Doc:      "checks API DTO, annotation, and domain-tag conventions",
+	Doc:      "checks API DTO, annotation, domain-tag, and no-comments conventions",
 	Requires: []*analysis.Analyzer{inspect.Analyzer},
 	Run:      run,
 }
 
 func run(pass *analysis.Pass) (any, error) {
+	checkNoComments(pass)
 	ins := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
 	switch {
 	case strings.HasSuffix(pass.Pkg.Path(), "/internal/model"):
@@ -36,8 +35,6 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// checkErrorCause reports `if err != nil` branches that never use err, which
-// drops the cause before the error handler can log it.
 func checkErrorCause(pass *analysis.Pass, ins *inspector.Inspector) {
 	ins.Preorder([]ast.Node{(*ast.IfStmt)(nil)}, func(n ast.Node) {
 		stmt := n.(*ast.IfStmt)
@@ -143,8 +140,8 @@ func checkRequestField(pass *analysis.Pass, field *ast.Field) {
 		return
 	}
 	tag := parsedTag(field)
-	if tag.Get("json") == "" && tag.Get("query") == "" {
-		pass.Reportf(field.Pos(), "dto-explicit-fields: missing json or query tag")
+	if tag.Get("json") == "" && tag.Get("query") == "" && tag.Get("params") == "" {
+		pass.Reportf(field.Pos(), "dto-explicit-fields: missing json, query, or params tag")
 	}
 	validate := tagOptions(tag.Get("validate"))
 	validateOptional := validate["omitempty"]
@@ -152,16 +149,11 @@ func checkRequestField(pass *analysis.Pass, field *ast.Field) {
 		pass.Reportf(field.Pos(), "dto-explicit-fields: validate tag must include required or omitempty")
 		return
 	}
-	// swag --requiredByDefault reads json omitempty, the validator reads validate.
-	// Query fields take optionality from @Param, so only json fields are compared.
 	if tag.Get("json") != "" && tagOptions(tag.Get("json"))["omitempty"] != validateOptional {
 		pass.Reportf(field.Pos(), "dto-explicit-fields: json omitempty and validate omitempty must agree")
 	}
 }
 
-// tagOptions returns the comma-separated options of a tag value, keyed by name.
-// The first element of a json tag is the field name and is skipped when it has no
-// option form, which is harmless because names never equal required or omitempty.
 func tagOptions(value string) map[string]bool {
 	options := map[string]bool{}
 	for _, part := range strings.Split(value, ",") {
@@ -210,7 +202,7 @@ func checkCall(pass *analysis.Pass, call *ast.CallExpr) {
 		if _, ok := handlerStruct(pass, pass.TypesInfo.TypeOf(call.Args[2]), false); !ok {
 			pass.Reportf(call.Args[2].Pos(), "dto-only-responses: value must be a named struct declared in the handler package")
 		}
-	case "bindJSON", "bindQuery":
+	case "bindJSON", "bindQuery", "bindParams":
 		if len(call.Args) < 2 {
 			return
 		}
@@ -235,17 +227,17 @@ func fieldTypes(list *ast.FieldList) []ast.Expr {
 	if list == nil {
 		return nil
 	}
-	var types []ast.Expr
+	var exprs []ast.Expr
 	for _, field := range list.List {
 		count := len(field.Names)
 		if count == 0 {
 			count = 1
 		}
 		for range count {
-			types = append(types, field.Type)
+			exprs = append(exprs, field.Type)
 		}
 	}
-	return types
+	return exprs
 }
 
 func isFiberCtx(t types.Type) bool {

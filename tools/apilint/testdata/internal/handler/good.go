@@ -18,11 +18,16 @@ type ListBookingParams struct {
 	PageSize int `query:"pageSize" validate:"omitempty,min=1"`
 }
 
+type GetBookingParams struct {
+	BookingID string `params:"bookingId" validate:"required"`
+}
+
 type HealthHandler struct{}
 
 func respond(_ *fiber.Ctx, _ int, _ any) error { return nil }
 func bindJSON(_ *fiber.Ctx, _ any) error       { return nil }
 func bindQuery(_ *fiber.Ctx, _ any) error      { return nil }
+func bindParams(_ *fiber.Ctx, _ any) error     { return nil }
 
 func ok(status model.HealthStatus) {
 	respond(nil, 200, HealthResponse{Status: status.Status})
@@ -30,14 +35,16 @@ func ok(status model.HealthStatus) {
 	bindJSON(nil, &req)
 	params := ListBookingParams{}
 	bindQuery(nil, &params)
+	pathParams := GetBookingParams{}
+	bindParams(nil, &pathParams)
 }
 
-// Ready is annotated, so apilint leaves it alone.
-//
 // @Router /readyz [get]
 // @Success 200 {object} HealthResponse
 // @Failure 503 {object} ErrorResponse
 func (h *HealthHandler) Ready(c *fiber.Ctx) error {
+	//nolint:errcheck // test fixture exercises nolint directive allowance
+	// why: external protocol requires an explicit frame boundary
 	return respond(c, 200, HealthResponse{})
 }
 

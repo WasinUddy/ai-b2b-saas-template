@@ -1,0 +1,27 @@
+{
+  "name": "AI B2B SaaS template",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "."
+  },
+  "remoteUser": "vscode",
+  "postCreateCommand": "sh .devcontainer/post-create.sh",
+  "forwardPorts": [8080, 5173],
+  "portsAttributes": {
+    "8080": {
+      "label": "Go API",
+      "onAutoForward": "notify"
+    },
+    "5173": {
+      "label": "Vite",
+      "onAutoForward": "notify"
+    }
+  },
+  "otherPortsAttributes": {
+    "label": "Worktree dev server",
+    "onAutoForward": "silent"
+  },
+  "containerEnv": {
+    "GOTOOLCHAIN": "local"
+  }
+}

@@ -29,6 +29,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Fetch pull request base
+        if: github.event_name == 'pull_request'
+        run: git fetch --no-tags origin "${{ github.event.pull_request.base.ref }}"
 
       - name: Set up Go
         uses: actions/setup-go@v7
@@ -58,6 +64,15 @@ jobs:
 
       - name: Self-test Spectral rules
         run: make api-lint-selftest
+
+      - name: Reject mutated migrations and breaking OpenAPI changes
+        env:
+          SCHEMA_BASE: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+          SCHEMA_CHECK_REQUIRED: "1"
+        run: make schema-check
+
+      - name: Self-test migration immutability and oasdiff
+        run: make schema-check-selftest
 
   go-lint:
     name: Go lint & analyzers
@@ -113,6 +128,9 @@ jobs:
       - name: Self-test agent hooks
         run: make hooks-selftest
 
+      - name: Self-test isolated worktree dev environment
+        run: make dev-env-selftest
+
   webui:
     name: Web UI check & build
     runs-on: ubuntu-24.04
@@ -135,6 +153,99 @@ jobs:
       - name: Check and build frontend
         run: make webui-check
 
+  supply-chain:
+    name: Vulnerability scans
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          package_json_file: webui/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: webui/pnpm-lock.yaml
+
+      - name: Scan Go modules with govulncheck
+        run: make vuln
+
+      - name: Audit frontend dependencies
+        run: make audit
+
+  mutation:
+    name: Mutation tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+
+      - name: Mutation-test internal/service
+        run: make test-mutate
+
+  e2e:
+    name: Playwright E2E
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            tools/go.sum
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          package_json_file: webui/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: webui/pnpm-lock.yaml
+
+      - name: Browser end-to-end tests
+        run: make test-e2e
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-e2e
+          if-no-files-found: ignore
+          path: |
+            .cache/e2e/test-results
+            .cache/e2e/report
+            .cache/e2e/api-*.log
+            .cache/e2e/requests-*.jsonl
+
   prepare:
     name: Prepare image metadata
     needs:
@@ -142,6 +253,9 @@ jobs:
       - go-lint
       - go-test
       - webui
+      - e2e
+      - supply-chain
+      - mutation
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'push' && (
@@ -236,8 +350,9 @@ jobs:
           file: ${{ env.DOCKERFILE_PATH }}
           platforms: ${{ matrix.platform }}
           push: true
-          provenance: false
-          sbom: false
+          # Attest each architecture here. imagetools create keeps provenance and SBOMs on the multi-arch index.
+          provenance: mode=max
+          sbom: true
           cache-from: type=gha,scope=build-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=build-${{ matrix.arch }}
           tags: ${{ needs.prepare.outputs.build_image_full }}:${{ needs.prepare.outputs.build_tag }}-${{ matrix.arch }}

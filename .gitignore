@@ -5,9 +5,13 @@
 
 bin/
 .cache/
+test-results/
+playwright-report/
+blob-report/
 *.exe
 *.test
 coverage.out
+webui/coverage/
 
 .DS_Store
 configs/app.env

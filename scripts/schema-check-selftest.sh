@@ -11,13 +11,22 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 unset SCHEMA_BASE SCHEMA_CHECK_REQUIRED
 
-bash scripts/check-openapi-breaking.sh api/openapi.yaml api/openapi.yaml
-bash scripts/check-openapi-breaking.sh api/testdata/oasdiff/base.yaml api/testdata/oasdiff/base.yaml
-if out=$(bash scripts/check-openapi-breaking.sh api/testdata/oasdiff/base.yaml api/testdata/oasdiff/breaking.yaml 2>&1); then
-  echo "schema-check self-test: breaking OpenAPI fixture must fail" >&2
-  printf '%s\n' "$out" >&2
-  exit 1
-fi
+GITHUB_ACTIONS='' bash scripts/check-openapi-breaking.sh api/openapi.yaml api/openapi.yaml
+GITHUB_ACTIONS=true bash scripts/check-openapi-breaking.sh api/openapi.yaml api/openapi.yaml
+GITHUB_ACTIONS='' bash scripts/check-openapi-breaking.sh api/testdata/oasdiff/base.yaml api/testdata/oasdiff/base.yaml
+GITHUB_ACTIONS=true bash scripts/check-openapi-breaking.sh api/testdata/oasdiff/base.yaml api/testdata/oasdiff/base.yaml
+for gha in '' true; do
+  status=0
+  set +e
+  out=$(GITHUB_ACTIONS="$gha" bash scripts/check-openapi-breaking.sh api/testdata/oasdiff/base.yaml api/testdata/oasdiff/breaking.yaml 2>&1)
+  status=$?
+  set -e
+  if [[ "$status" -ne 1 ]]; then
+    echo "schema-check self-test: breaking OpenAPI fixture must exit 1 (got ${status}, GITHUB_ACTIONS=${gha})" >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+  fi
+done
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

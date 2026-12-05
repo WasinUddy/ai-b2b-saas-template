@@ -17,16 +17,14 @@ if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
 fi
 
 run_oasdiff() {
+  local args=(breaking "$1" "$2" --fail-on ERR --format "$format")
+  if [[ "$format" == "text" ]]; then
+    args+=(--color never)
+  fi
   if [[ -x "$root/bin/oasdiff" ]]; then
-    "$root/bin/oasdiff" breaking "$1" "$2" \
-      --fail-on ERR \
-      --format "$format" \
-      --color never
+    "$root/bin/oasdiff" "${args[@]}"
   else
-    go tool -modfile="$root/tools/go.mod" oasdiff breaking "$1" "$2" \
-      --fail-on ERR \
-      --format "$format" \
-      --color never
+    go tool -modfile="$root/tools/go.mod" oasdiff "${args[@]}"
   fi
 }
 

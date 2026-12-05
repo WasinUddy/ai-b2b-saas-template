@@ -65,26 +65,33 @@ cd "$root"
 cache="${AI_HOOK_CACHE_DIR:-$root/.cache/ai-hooks}"
 mkdir -p "$cache"
 
+# Prune ignored trees, then hash the sorted NUL-delimited list with one shasum.
 fingerprint=$(
   {
-    find . -name '*.go' -not -path './.git/*' -not -path './.cache/*' -not -path './bin/*' -not -path './webui/*'
-    find . \( -name go.mod -o -name go.sum \) -not -path './.git/*' -not -path './.cache/*' -not -path './webui/*'
-    for dir in api scripts tools migrations; do
+    find . \
+      \( -path ./.git -o -path ./.cache -o -path ./bin -o -path ./webui \) -prune \
+      -o -type f \( -name '*.go' -o -name go.mod -o -name go.sum \) -print0
+    for dir in api scripts tools migrations seeds; do
       if [[ -d "$dir" ]]; then
-        find "$dir" -type f
+        find "$dir" \
+          \( -path '*/node_modules' -o -path '*/dist' -o -path '*/coverage' \) -prune \
+          -o -type f -print0
       fi
     done
     if [[ -d webui ]]; then
       find webui \
         \( -path webui/node_modules -o -path webui/dist -o -path webui/coverage \) -prune \
-        -o -type f -print
+        -o -type f -print0
     fi
-    printf '%s\n' .spectral.yaml .golangci.yml .testcoverage.yml Makefile Dockerfile
-  } | sort -u | while IFS= read -r file; do
-    if [[ -f "$file" ]]; then
-      shasum -a 256 "$file"
-    fi
-  done | shasum -a 256 | awk '{print $1}'
+    for file in .spectral.yaml .golangci.yml .testcoverage.yml Makefile Dockerfile mise.toml \
+      .devcontainer/devcontainer.json .devcontainer/Dockerfile .devcontainer/post-create.sh; do
+      if [[ -f "$file" ]]; then
+        printf '%s\0' "$file"
+      fi
+    done
+  } | while IFS= read -r -d '' file; do
+    printf '%s\0' "${file#./}"
+  done | sort -zu | xargs -0 shasum -a 256 -- | shasum -a 256 | awk '{print $1}'
 )
 
 if [[ -f "$cache/last-green" && "$(cat "$cache/last-green")" == "$fingerprint" ]]; then

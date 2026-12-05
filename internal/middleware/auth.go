@@ -12,16 +12,10 @@ import (
 
 type authClaimsContextKey struct{}
 
-// TokenVerifier validates a bearer token and returns caller claims.
-// Implement this interface with your chosen auth strategy (JWT, session token,
-// OAuth/OIDC provider, or API key) when enabling AUTH_ENABLED=true.
 type TokenVerifier interface {
 	VerifyToken(ctx context.Context, token string) (model.AuthClaims, error)
 }
 
-// RequireAuth protects routes with a Bearer token check when enabled is true.
-// When enabled is false (the template default), requests pass through unchanged.
-// When enabled is true and verifier is nil, every request is rejected with 401.
 func RequireAuth(verifier TokenVerifier, enabled bool) fiber.Handler {
 	if !enabled {
 		return func(c *fiber.Ctx) error {
@@ -45,7 +39,6 @@ func RequireAuth(verifier TokenVerifier, enabled bool) fiber.Handler {
 	}
 }
 
-// AuthClaims extracts the verified caller claims stored by RequireAuth.
 func AuthClaims(c *fiber.Ctx) (model.AuthClaims, bool) {
 	claims, ok := c.Locals(authClaimsContextKey{}).(model.AuthClaims)
 	return claims, ok

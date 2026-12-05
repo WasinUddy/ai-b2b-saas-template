@@ -9,17 +9,14 @@ import (
 	"github.com/wasinuddy/ai-b2b-saas-template/internal/repository"
 )
 
-// HealthRepository is the SQLite implementation of repository.HealthRepository.
 type HealthRepository struct {
 	db *gorm.DB
 }
 
-// NewHealthRepository returns a health repository backed by db.
 func NewHealthRepository(db *gorm.DB) *HealthRepository {
 	return &HealthRepository{db: db}
 }
 
-// Ping checks that SQLite accepts a connection.
 func (r *HealthRepository) Ping(ctx context.Context) error {
 	sqlDB, err := r.db.DB()
 	if err != nil {

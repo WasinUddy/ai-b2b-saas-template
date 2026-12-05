@@ -52,6 +52,7 @@ export interface components {
             code: string;
             details?: components["schemas"]["handler.ErrorDetail"][];
             message: string;
+            requestId?: string;
         };
         "handler.ErrorDetail": {
             field?: string;

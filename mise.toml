@@ -1,0 +1,11 @@
+# Host toolchain. .devcontainer/Dockerfile installs these same versions.
+# Go matches go.mod. Node matches CI ("24") and webui engines.
+# pnpm matches webui/package.json packageManager.
+
+[tools]
+go = "1.26.11"
+node = "24"
+pnpm = "11.25.0"
+
+[env]
+GOTOOLCHAIN = "local"

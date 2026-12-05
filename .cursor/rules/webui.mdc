@@ -1,16 +1,21 @@
 ---
-description: Frontend layering, OpenAPI-typed API client, and styling conventions
+description: Frontend layering, OpenAPI-typed TanStack Query hooks, TypeScript strictness, complexity caps, and UI conventions
 globs: webui/**
 alwaysApply: false
 ---
 
 Follow these conventions for all files under `webui/`:
 
-- **Local API calls MUST use the OpenAPI-typed client** (`apiClient`, `unwrapApiResponse`, `streamApiEvents`, `setAuthToken`) in `@/services/apiClient`, backed by generated types in `@/types/api.gen.ts`. Never call `fetch()` or `EventSource` directly in components, hooks, features, or services.
+- **Local API calls MUST use the OpenAPI-typed client** (`apiQueryClient`, `apiClient`, `unwrapApiResponse`, `unwrapNoContent`, `streamApiEvents`, `setAuthToken`) in `@/services/apiClient`, backed by generated types in `@/types/api.gen.ts`. Never call `fetch()` or `EventSource` directly in components, hooks, features, or services.
+- **Direct `@/services/apiClient` (and `openapi-fetch` / `openapi-react-query`) imports are restricted by ESLint to `src/services/` and `src/hooks/`** (tests exempt). Wrap backend queries, mutations, and streams in custom hooks under `src/hooks/`, and import `ApiError`, `getApiErrorMessage`, `getFieldErrors`, and `getApiErrorRequestId` from `@/services/apiError` when UI layers inspect errors.
+- **Reuse accessible UI primitives** (`Button`, `Input`, `Alert`, `Dialog`, `ErrorBoundary`) from `@/components/ui` before building custom form or modal chrome.
 - Never hand-edit `webui/src/types/api.gen.ts`. Run `make generate` after modifying Go handlers or DTOs.
 - Respect layer import direction (`eslint.config.js` enforces it):
   `types < services < hooks < components < features < pages < app`
-- Import feature modules only through their barrel: `@/features/<name>`.
-- No `any` (`@typescript-eslint/no-explicit-any` is an error) and no circular imports.
-- Style with Tailwind CSS v4 (`@import 'tailwindcss';` and `@theme` in `src/index.css`).
-- Run `make check` (or `pnpm --dir webui check && pnpm --dir webui build`) before finishing.
+- Keep functions small, flat, and sound (`eslint.config.js` enforces Go-matching guardrails and TypeScript best practices):
+  - `max-lines-per-function <= 60` (comments and blank lines skipped; test files exempt), `complexity <= 15`, `max-depth <= 4`
+  - No `any` (`@typescript-eslint/no-explicit-any`), no `!` (`@typescript-eslint/no-non-null-assertion`), exhaustive union switches (`@typescript-eslint/switch-exhaustiveness-check`), and no `console.*` or `as` type assertions in production `src/` (`@typescript-eslint/consistent-type-assertions` with `assertionStyle: 'never'`).
+  - **No comments (`local/no-comments` & `@typescript-eslint/ban-ts-comment`)**: line, block, JSDoc, JSX, and suppression comments are banned; make code self-explanatory or use `// why: <external constraint>` only for unchangeable third-party/platform quirks (`/// <reference ... />` and `prettier-ignore` are allowed).
+- Import feature modules only through their barrel: `@/features/<name>`. No circular imports.
+- Style with Tailwind CSS v4 (`@import 'tailwindcss';` and `@theme` in `src/index.css`). `vite.config.ts` proxies `/api`, `/healthz`, and `/readyz` in `make dev`.
+- Maintain >= 80% per-file Vitest statement, branch, function, and line coverage, and run `make check` before finishing.

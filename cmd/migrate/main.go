@@ -1,4 +1,3 @@
-// Package main runs the embedded SQLite migrations and exits.
 package main
 
 import (

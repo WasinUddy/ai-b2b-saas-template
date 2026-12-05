@@ -17,6 +17,9 @@ Module path: `github.com/wasinuddy/ai-b2b-saas-template`.
 
 The skill updates the Go module path, OpenAPI metadata, web UI title, and docs, then you verify with `make check`.
 
+4. To use Postgres instead of SQLite, ask the agent to **switch to Postgres** (skill `switch-to-postgres`). Give it the database name, user, password, and whether the server is local Docker or remote.
+5. To add Redis, ask the agent to **onboard Redis** (skill `onboard-redis`). Give it the host, port, password if you have one, and whether Redis is local Docker or remote.
+
 A Go API skeleton for Fiber v2 (`github.com/gofiber/fiber/v2`) with a layered architecture and SQLite. GORM talks to the database. Schema changes are SQL files in `migrations/`, applied by hand. `gorm.AutoMigrate` is not used.
 
 golangci-lint enforces layer boundaries with depguard and maintainability limits on function size, complexity, parameters, shadowing, and error handling. API shape is enforced by a generated OpenAPI spec, a Spectral ruleset, a small Go analyzer, and contract tests. `make check` runs all of them.
@@ -35,21 +38,20 @@ golangci-lint enforces layer boundaries with depguard and maintainability limits
 │   ├── service/                    # use cases and business rules
 │   └── platform/
 │       ├── config/                 # environment configuration
-│       ├── database/               # open and close SQLite
+│       ├── database/               # open SQLite, migrate, and seed
 │       └── gormrepo/               # GORM implementations of repository interfaces
-├── migrations/                     # numbered SQLite SQL files
+├── migrations/                     # numbered SQLite SQL files, immutable once committed
+├── seeds/                          # idempotent local and end-to-end fixtures
 ├── Dockerfile                      # builds the frontend, then the API image that serves it
 ├── webui/                          # Vite + React + TypeScript + Tailwind CSS frontend (see webui/README.md)
 ├── api/swagger.yaml                # generated OpenAPI 2 spec
 ├── docs/api-design.md              # HTTP conventions and the check for each one
 ├── .spectral.yaml                  # Spectral rules for paths, status codes, and JSON
 ├── .golangci.yml
-├── .testcoverage.yml               # 85% statement coverage gate for internal/service
+├── .testcoverage.yml               # 85% statement coverage for service, handler, and gormrepo
 ├── Makefile
 └── go.mod
 ```
-
-Each internal package has a `doc.go` that restates what that package may import.
 
 ## Dependency direction
 
@@ -106,13 +108,17 @@ A `//nolint` comment must name the specific linter and include an explanation; a
 
 ## Run
 
-Requires Go 1.26, Node 24, and pnpm 11.
+Requires Go 1.26.11 or later, Node 24, and pnpm 11. `GOTOOLCHAIN=local` uses the installed Go, so an older 1.26 patch cannot compile this module or pass `make vuln`.
 
-For fullstack local development (Go API on `:8080` + Vite dev server on `:5173` proxying `/api`, with `air` hot-reload if installed):
+For fullstack local development (Go API on `:8080` + Vite dev server on `:5173` proxying `/api`, `/healthz`, and `/readyz`, with `air` hot-reload if installed):
 
 ```bash
 make dev
 ```
+
+On the primary checkout this listens on `:8080` and `:5173` and leaves the database at the process default `app.db`, teeing structured JSON request logs to `.cache/dev/requests.jsonl`. A linked git worktree (its `.git` entry is a file) gets a deterministic API port in `20000-39999`, a Vite port 20000 higher, its own `air` build dir at `.cache/dev/air`, and its own SQLite file at `.cache/dev/app.db`, so parallel worktrees do not share a port or database. `HTTP_ADDR`, `VITE_PORT`, `API_PROXY_TARGET`, and `DB_DSN` still win when set. `DEV_ISOLATE=1` forces that isolation on any checkout; `DEV_ISOLATE=0` forces the primary defaults. `bash scripts/dev.sh print-env` prints the resolved values without starting servers.
+
+`mise.toml` pins Go 1.26.11, Node 24, and pnpm 11.25.0. `.devcontainer/` installs that same toolchain for a containerized workspace.
 
 Or run only the Go API:
 
@@ -131,7 +137,7 @@ curl -s localhost:8080/readyz
 
 Stop the process with Ctrl+C. It finishes in-flight requests, then closes the database.
 
-`configs/app.env.example` documents `HTTP_ADDR`, `DB_DSN`, `DB_AUTO_MIGRATE`, `WEBUI_DIR`, and `AUTH_ENABLED`. The process does not load that file. To use it:
+`configs/app.env.example` documents `HTTP_ADDR`, `HTTP_BODY_LIMIT`, `CORS_ALLOW_ORIGINS`, `DB_DSN`, `DB_MAX_OPEN_CONNS`, `DB_AUTO_MIGRATE`, `WEBUI_DIR`, `AUTH_ENABLED`, and `REQUEST_LOG_FILE`. The process does not load that file. To use it:
 
 ```bash
 set -a
@@ -146,8 +152,14 @@ An empty `HTTP_ADDR` or `DB_DSN` is rejected. Unset variables fall back to the d
 
 Add a numbered SQLite file such as `migrations/0001_create_items.sql`. `migrations/embed.go` embeds every `*.sql` file into the Go binaries.
 
-- By default (`DB_AUTO_MIGRATE=true`), `cmd/api` applies pending migrations transactionally on startup (tracked in `schema_migrations`).
+- By default (`DB_AUTO_MIGRATE=true`), `cmd/api` applies pending migrations transactionally on startup. `schema_migrations` stores the filename, the SHA-256 checksum of the file bytes, and the time it was applied.
+- A later startup fails if an applied file was edited or removed. Add `migrations/0002_*.sql` instead of changing `0001_*.sql`. Databases created before checksums existed get the current file's checksum stamped once.
+- `make schema-check` fails when git shows a committed `migrations/*.sql` file was modified, deleted, or renamed. New files are allowed. With no git history the check skips. CI sets `SCHEMA_CHECK_REQUIRED=1` and compares the pull request to its base.
 - To run migrations manually or in a separate init container, run `make migrate` (or `docker run --entrypoint /app/migrate -v ai-b2b-saas-data:/data ai-b2b-saas`).
+
+## Seed data
+
+`make seed` applies pending migrations, then reapplies every `seeds/*.sql` file in lexicographical order. Each file runs in its own transaction. Seed SQL must be idempotent and deterministic: fixed primary keys, `INSERT ... ON CONFLICT DO UPDATE`, and no `datetime('now')` or random values. Seeds are fixtures, not schema, so they are not checksum-locked and can be edited. The template ships no domain tables, so `seeds/` starts empty. Point `DB_DSN` at the database you want to fill. `make seed` always migrates, including when `DB_AUTO_MIGRATE=false`.
 
 ## Optional authentication middleware
 
@@ -158,15 +170,15 @@ The template includes a generic bearer-token auth middleware (`middleware.Requir
 
 ## Add a feature
 
-Follow the health check as the shape of a new use case:
+Scaffold a fullstack vertical slice with `make scaffold ARGS="--name <resource>"`, or follow the health check manually:
 
 1. Add domain types in `internal/model`.
-2. Add a repository interface in `internal/repository`.
-3. Add the SQL migration and implement the interface in `internal/platform/gormrepo`. Include `var _ repository.SomeRepository = (*SomeRepository)(nil)`.
+2. Add a repository interface in `internal/repository` (and use `repository.Transactor` when a use case spans multiple writes atomically).
+3. Add the SQL migration and implement the interface in `internal/platform/gormrepo` using `dbFromContext(ctx, r.db)`. Include `var _ repository.SomeRepository = (*SomeRepository)(nil)`. Cover it with `OpenTestDB`, which applies the embedded migrations to an isolated in-memory SQLite database. The `gormrepo` package stays at or above the 85% coverage gate.
 4. Add the use case in `internal/service`, depending only on the interface. Cover the business rule with a unit test and a fake repository so the service package stays at or above the 85% coverage gate.
-5. Add the Fiber handler, request and response DTOs, swag annotations, and route in `internal/handler`. Follow [docs/api-design.md](docs/api-design.md).
-6. Run `make generate` and commit `api/swagger.yaml`. Add a contract-test case for the status codes and payloads.
-7. Wire the implementation in `cmd/api/main.go`.
+5. Add the Fiber handler, request and response DTOs (`bindJSON` / `bindQuery` / `bindParams`), swag annotations, and route in `internal/handler`. Follow [docs/api-design.md](docs/api-design.md). Handler tests keep that package at or above the 85% coverage gate.
+6. Run `make generate` and commit `api/swagger.yaml`, `api/openapi.yaml`, and `webui/src/types/api.gen.ts`. Add a contract-test case for the status codes and payloads.
+7. Wire the implementation and `@tag.name` in `cmd/api/main.go`.
 8. Run `make check`.
 
 ## API conventions
@@ -184,14 +196,18 @@ Every check runs in `make check`, in CI, and when an agent stops. Each row names
 | Check | Prevents |
 | --- | --- |
 | `depguard` layer rules | Fiber or GORM leaking into the wrong layer, handlers calling repositories, services importing platform code. The result is tangled code that can't be tested without a database. |
-| `forbidigo` | `fiber.Map`, `c.JSON`, `c.BodyParser`, `c.QueryParser`, and `fmt.Print`. Responses and bodies stay on the shared `respond`, `bindJSON` and `bindQuery` helpers, so validation and error shape are never skipped. |
+| `forbidigo` | `fiber.Map`, `c.JSON`, `c.BodyParser`, `c.QueryParser`, `c.ParamsParser`, and `fmt.Print`. Responses and inputs stay on `respond`, `noContent`, `bindJSON`, `bindQuery`, and `bindParams`, so validation and error shape are never skipped. |
 | `apilint` `dto-only-requests` and `dto-only-responses` | Binding a request to a domain or database model, or returning one. Internal fields and IDs don't leak into the API. |
 | `apilint` `model-no-wire-tags` | `json` tags on domain types, which ties the domain to the wire format. |
-| `apilint` `dto-explicit-fields` | DTO fields with no `json` or `query` tag, no `required` or `omitempty`, or `omitempty` set in only one of the `json` and `validate` tags. The spec would say a field is required while the validator accepts it missing. |
+| `apilint` `dto-explicit-fields` | DTO fields with no `json`/`query`/`params` tag, no `required` or `omitempty`, or `omitempty` set in only one of the `json` and `validate` tags. The spec would say a field is required while the validator accepts it missing. |
 | `apilint` `handler-annotated` | A handler with no swag `@Router`, `@Success` or `@Failure ErrorResponse`, so the endpoint never reaches the spec. |
+| `apilint` `no-comments` | Narration, doc comments, banners, and commented-out code in Go (`revive` forced doc-comment rules are disabled). Only `//go:...`, `//nolint:<linter> // reason`, Swag `// @...` lines in `cmd/api/main.go` and `internal/handler`, generated headers, and `// why: <external constraint>` are allowed. |
 | `api-check` | `api/swagger.yaml` drifting from the swag comments, or comments left unformatted. |
 | Spectral ruleset | Paths, methods, status codes, pagination and JSON naming that break [docs/api-design.md](docs/api-design.md). Examples are verbs in paths, non-camelCase fields, a missing 404 or 400, and an unpaginated list. |
 | `api-lint-selftest` | A Spectral rule that silently stops firing, or starts flagging a valid API. Each rule must fire on `api/testdata/bad.yaml` and `api/testdata/good.yaml` must lint clean. |
+| Migration checksums | Editing or deleting an applied `migrations/*.sql` file. `Migrate` stores SHA-256 in `schema_migrations` and fails closed. |
+| `schema-check` | A committed migration changed in git, or `oasdiff` reports a breaking change in `api/openapi.yaml`. |
+| `schema-check-selftest` | The immutability check or the breaking-change check silently stopping. |
 | Contract tests (`internal/handler/contract_test.go`) | Routes missing from the spec, spec operations with no route, and responses whose status or body differ from the spec. |
 | Error handler tests | Stack traces, SQL errors or secrets in a response, and panics that return anything but the shared 500. |
 | `gosec`, `errcheck`, `errorlint`, `nilerr`, `nilnil` | Insecure code, ignored or mis-wrapped errors, and `nil, nil` returns that hide failures. |
@@ -199,7 +215,7 @@ Every check runs in `make check`, in CI, and when an agent stops. Each row names
 | `govet` (`shadow`, `nilness`, `unusedwrite`), `unused`, `unparam`, `wastedassign` | Shadowed variables, dead code and useless assignments. |
 | `tagliatelle`, `musttag`, `errchkjson` | Wrong tag casing, structs encoded without tags, and unchecked JSON errors. |
 | `sloglint`, `nolintlint` | Inconsistent logging, and `//nolint` comments that don't name a linter or give a reason. |
-| `go-test-coverage` | Business logic in `internal/service` falling below 85% coverage. |
+| `go-test-coverage` | `internal/service`, `internal/handler`, or `internal/platform/gormrepo` falling below 85% statement coverage. |
 | Hooks self-test | The agent stop hook breaking, or the retry cap that stops an endless fix loop. |
 | Stop-hook fingerprint | A stale pass. Editing the Makefile, scripts, tools, or lint and spec config forces a fresh run. |
 
@@ -218,29 +234,42 @@ That runs, in order:
 | `api-check` | swag comments are formatted and `api/swagger.yaml`, `api/openapi.yaml`, and `webui/src/types/api.gen.ts` match `make generate` |
 | `api-lint` | Spectral rules in `.spectral.yaml` |
 | `api-lint-selftest` | every custom Spectral rule fires on `api/testdata/bad.yaml` and `api/testdata/good.yaml` lints clean |
+| `schema-check` | committed `migrations/*.sql` files are unchanged versus the git base, and `oasdiff breaking` accepts `api/openapi.yaml` |
+| `schema-check-selftest` | an edited migration fixture fails the immutability check, a new SQL file passes, and the breaking OpenAPI fixture fails |
 | `lint` | golangci-lint, including depguard, tagliatelle, musttag, forbidigo, and errchkjson |
-| `apilint` | handler DTOs, swag annotations, error causes, and domain JSON tags |
-| `test` | unit tests, OpenAPI contract tests, and the `internal/service` coverage gate |
-| `webui-check` | frontend TypeScript typecheck, ESLint (layer + OpenAPI-client rules), Prettier, Vitest, and Vite build |
+| `apilint` | handler DTOs, swag annotations, error causes, domain JSON tags, and the `no-comments` ban across both Go modules |
+| `test` | unit tests, OpenAPI contract tests, and the 85% coverage gate for service, handler, and gormrepo |
+| `webui-check` | frontend TypeScript typecheck, ESLint + guardrail self-test (layering, `apiClient` hook boundary, Go-matching complexity/depth/function-length caps), Prettier, Vitest, and Vite build |
 | `hooks-selftest` | Cursor, Claude Code, and Codex hook output (including frontend fingerprinting and OpenAPI regeneration) |
+| `dev-env-selftest` | worktree port and SQLite path selection in `scripts/dev.sh` |
 
-`make generate` rewrites `api/swagger.yaml` from the swag comments, converts it to OpenAPI 3.0 in `api/openapi.yaml`, and generates `webui/src/types/api.gen.ts`. Go, Node, and pnpm are the only tools you install. swag, golangci-lint, `apilint`, `openapi3`, and `go-test-coverage` are pinned in `tools/go.mod`. Spectral runs through `npx`.
+`make generate` rewrites `api/swagger.yaml` from the swag comments, converts it to OpenAPI 3.0 in `api/openapi.yaml`, and generates `webui/src/types/api.gen.ts`. Go, Node, and pnpm are the only tools you install. swag, golangci-lint, `apilint`, `openapi3`, `go-test-coverage`, `oasdiff`, `govulncheck`, and gremlins are pinned in `tools/go.mod`. Spectral is the pinned `@stoplight/spectral-cli` devDependency in `webui/`.
 
-Statement coverage for `internal/service` must stay at or above 85% per package and in total. There is no per-file threshold. Other layers are outside this gate; unit tests target business rules there. `make test` runs the gate through `go-test-coverage`, pinned in `tools/go.mod`.
+Statement coverage for `internal/service`, `internal/handler`, and `internal/platform/gormrepo` must stay at or above 85% per package and in total. There is no per-file Go threshold. `cmd`, middleware, model, repository interfaces, config, and the database driver stay outside this gate. `make test` runs the gate through `go-test-coverage`, pinned in `tools/go.mod`.
+
+`make vuln`, `make audit`, and `make test-mutate` run in CI. They are not part of `make check` or the agent stop hook: the vulnerability scans need a network, and mutation testing re-runs the service tests once per mutant.
+
+| Target | What it checks |
+| --- | --- |
+| `vuln` | `govulncheck ./...`. A reachable known vulnerability fails the job. |
+| `audit` | `pnpm --dir webui audit`. An advisory at low severity or above fails the job. |
+| `test-mutate` | gremlins on `internal/service` and its subpackages. Test efficacy (`killed / (killed + lived)`) must be above 80%. gremlins v0.6 exits non-zero when the score is at or below that threshold. |
 
 `.golangci.yml` enables the standard linters plus depguard, errchkjson, errname, errorlint, forbidigo, funlen, gocognit, gocritic, gocyclo, gosec, misspell, musttag, nestif, nilerr, nilnil, nolintlint, revive, sloglint, tagliatelle, unparam, and wastedassign. Format with gofmt and goimports; local imports stay in their own group.
 
 ## Frontend
 
-The frontend lives in `webui/`. Setup, scripts, OpenAPI client usage, and the `/api` dev proxy are in [webui/README.md](webui/README.md). `make webui-check` runs inside `make check`, in CI, and in the agent stop hook. All local backend calls go through `@/services/apiClient` backed by generated `@/types/api.gen.ts`.
+The frontend lives in `webui/`. Setup, scripts, OpenAPI + TanStack Query usage, and the `/api` dev proxy are in [webui/README.md](webui/README.md). `make webui-check` runs inside `make check`, in CI, and in the agent stop hook. All local backend calls go through `@/services/apiClient` (restricted by ESLint to `src/services/` and `src/hooks/`) backed by generated `@/types/api.gen.ts`, and ESLint enforces the same complexity (`15`), nesting (`4`), and function-length (`60` lines) caps as the Go backend. Vitest collects `@vitest/coverage-v8` coverage and fails when any source file drops below 80% statements, branches, functions, or lines.
 
 The API serves the built frontend from `WEBUI_DIR` (default `webui/dist`, relative to the working directory). Run `pnpm --dir webui build`, then `go run ./cmd/api` from the repository root, and open `http://localhost:8080/`. If `WEBUI_DIR/index.html` is missing the API logs a warning and runs without a frontend. Set `WEBUI_DIR=""` to turn it off.
+
+`make test-e2e` builds that frontend, compiles `cmd/api`, and runs Playwright in Chromium against the binary. The process listens on `127.0.0.1:0` and opens a temporary SQLite file with `DB_AUTO_MIGRATE=true`. A test fails if the page logs `console.error`, throws a page error, or has an axe-core violation. Failure screenshots, traces, the HTML report, and the API log are written under `.cache/e2e/` (`test-results/`, `report/`, and `api-0.log`). The target is not part of `make check` because it downloads a browser.
 
 Routing order: `/healthz` and `/readyz`, then `/api/*` (unmatched paths return the JSON 404), then files from `WEBUI_DIR`, then `index.html` for any other GET or HEAD path without a file extension. Everything else returns the JSON 404.
 
 ### Docker
 
-The multi-stage `Dockerfile` builds `webui/` with pnpm, builds `cmd/api` and `cmd/migrate` with `CGO_ENABLED=0` (embedding `migrations/*.sql`), verifies migrations against a scratch SQLite DB in a `migrate-verify` stage, exposes a standalone `migrate` target (`docker build --target migrate`), and copies only the binaries and `webui/dist` into a distroless runtime image. Mounting `/data` automatically initializes and migrates `/data/app.db` on startup (`DB_AUTO_MIGRATE=true`).
+The multi-stage `Dockerfile` builds `webui/` with pnpm, builds `cmd/api`, `cmd/migrate`, and `cmd/seed` with `CGO_ENABLED=0` (embedding `migrations/*.sql` and `seeds/*.sql`), verifies migrations and double-run seed idempotency against a scratch SQLite DB in a `migrate-verify` stage, exposes a standalone `migrate` target (`docker build --target migrate`), and copies only the binaries and `webui/dist` into a distroless runtime image. Mounting `/data` automatically initializes and migrates `/data/app.db` on startup (`DB_AUTO_MIGRATE=true`). Images published to GHCR from CI attach SLSA provenance (`mode=max`) and an SPDX SBOM on each architecture; the multi-arch index keeps those attestations.
 
 ```bash
 docker build -t ai-b2b-saas .
@@ -255,7 +284,7 @@ The same `make check` (backend + OpenAPI + frontend) runs when an agent finishes
 - Claude Code reads `.claude/settings.json` and project skills under `.claude/skills/`.
 - Codex reads `.codex/hooks.json` after you trust the project. Hooks are on by default. Repo skills live under `.agents/skills/`.
 
-The **rebrand-from-template** skill is symlinked into all three skill directories from `.cursor/skills/rebrand-from-template/`.
+All project skills (**rebrand-from-template**, **switch-to-postgres**, **onboard-redis**, **scaffold-feature**, and **verify-app**) are symlinked into `.claude/skills/` and `.agents/skills/` from `.cursor/skills/` (verified by `make hooks-selftest`).
 
 A failing check is handed back to the agent, with a cap of three retries. Edited Go files are formatted with `gofmt` and `swag fmt`, and backend Go edits automatically regenerate `api/swagger.yaml`, `api/openapi.yaml`, and `webui/src/types/api.gen.ts`. Edited frontend files are formatted with Prettier.
 

@@ -5,6 +5,7 @@ import {
   setAuthToken,
   streamApiEvents,
   unwrapApiResponse,
+  unwrapNoContent,
   type StreamEvent,
 } from './apiClient'
 
@@ -73,6 +74,20 @@ describe('apiClient', () => {
     }
   })
 
+  it('throws when the response is ok but data is missing', () => {
+    const response = new Response(null, { status: 200, statusText: 'OK' })
+    expect(() => unwrapApiResponse({ data: undefined, response })).toThrow(ApiError)
+  })
+
+  it('unwrapNoContent accepts 204 responses and throws on failure', () => {
+    const ok = new Response(null, { status: 204 })
+    expect(() => unwrapNoContent({ response: ok })).not.toThrow()
+
+    const fail = jsonResponse({ error: { code: 'CONFLICT', message: 'duplicate' } }, 409)
+    const body = { error: { code: 'CONFLICT', message: 'duplicate' } }
+    expect(() => unwrapNoContent({ response: fail, error: body })).toThrow(ApiError)
+  })
+
   it('falls back when the error body is not JSON', async () => {
     fetchMock.mockResolvedValue(
       new Response('<html>bad gateway</html>', {
@@ -119,5 +134,72 @@ describe('streamApiEvents', () => {
     ])
     const [, init] = fetchMock.mock.calls[0] ?? []
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer stream-token')
+  })
+
+  it('posts a JSON body and skips auth and content-type when already set', async () => {
+    const encoder = new TextEncoder()
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('event: ping\r\n\r\ndata: ok\r\n\r\n'))
+        controller.close()
+      },
+    })
+    fetchMock.mockResolvedValue(
+      new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+    )
+
+    const received: StreamEvent[] = []
+    await streamApiEvents('/healthz', {
+      method: 'POST',
+      body: { prompt: 'hi' },
+      headers: { Authorization: 'Bearer preset', 'Content-Type': 'text/plain' },
+      onEvent: (ev) => received.push(ev),
+    })
+
+    expect(received).toEqual([{ event: 'message', data: 'ok' }])
+    const [, init] = fetchMock.mock.calls[0] ?? []
+    const headers = new Headers(init?.headers)
+    expect(init?.method).toBe('POST')
+    expect(init?.body).toBe(JSON.stringify({ prompt: 'hi' }))
+    expect(headers.get('Authorization')).toBe('Bearer preset')
+    expect(headers.get('Content-Type')).toBe('text/plain')
+  })
+
+  it('sets content-type for a JSON body when the caller did not', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
+
+    await streamApiEvents('/healthz', {
+      method: 'POST',
+      body: { prompt: 'hi' },
+      onEvent: () => {
+        throw new Error('empty body should not emit events')
+      },
+    })
+
+    const [, init] = fetchMock.mock.calls[0] ?? []
+    expect(new Headers(init?.headers).get('Content-Type')).toBe('application/json')
+    expect(new Headers(init?.headers).get('Authorization')).toBeNull()
+  })
+
+  it('throws ApiError for JSON and non-JSON stream failures', async () => {
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ error: { code: 'UNAVAILABLE', message: 'stream down' } }, 503),
+    )
+    await expect(
+      streamApiEvents('/healthz', {
+        onEvent: () => {
+          throw new Error('should not emit')
+        },
+      }),
+    ).rejects.toMatchObject({ status: 503, code: 'UNAVAILABLE', message: 'stream down' })
+
+    fetchMock.mockResolvedValueOnce(
+      new Response('plain', { status: 502, statusText: 'Bad Gateway' }),
+    )
+    await expect(streamApiEvents('/healthz', { onEvent: () => undefined })).rejects.toMatchObject({
+      status: 502,
+      code: 'UNKNOWN',
+      message: 'Bad Gateway',
+    })
   })
 })

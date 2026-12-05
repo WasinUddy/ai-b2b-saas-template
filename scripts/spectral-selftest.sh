@@ -5,9 +5,19 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
+spectral="${root}/webui/node_modules/.bin/spectral"
+if [[ ! -x "$spectral" ]]; then
+  echo "spectral self-test: installing webui dependencies..." >&2
+  pnpm --dir webui install --frozen-lockfile
+fi
+if [[ ! -x "$spectral" ]]; then
+  echo "spectral self-test: ${spectral} is missing" >&2
+  exit 1
+fi
+
 out=$(mktemp)
 trap 'rm -f "$out"' EXIT
-npx --yes @stoplight/spectral-cli@6.15.0 lint api/testdata/bad.yaml --ruleset .spectral.yaml -f json >"$out" || true
+"$spectral" lint api/testdata/bad.yaml --ruleset .spectral.yaml -f json >"$out" || true
 
 rules=$(awk '
   /^  [A-Za-z0-9-]+:/ {
@@ -31,7 +41,7 @@ while IFS= read -r rule; do
   fi
 done <<<"$rules"
 
-if ! good=$(npx --yes @stoplight/spectral-cli@6.15.0 lint api/testdata/good.yaml --ruleset .spectral.yaml --fail-severity=warn 2>&1); then
+if ! good=$("$spectral" lint api/testdata/good.yaml --ruleset .spectral.yaml --fail-severity=warn 2>&1); then
   echo "spectral self-test: api/testdata/good.yaml must lint clean" >&2
   echo "$good" >&2
   missing=1

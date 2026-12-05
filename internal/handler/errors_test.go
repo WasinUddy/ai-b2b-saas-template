@@ -82,6 +82,20 @@ func TestErrorHandlerLogsEveryError(t *testing.T) {
 			level:  "level=WARN",
 			cause:  "not found",
 		},
+		{
+			name:   "invalid input sentinel",
+			err:    model.ErrInvalidInput,
+			status: http.StatusBadRequest,
+			level:  "level=WARN",
+			cause:  model.ErrInvalidInput.Error(),
+		},
+		{
+			name:   "invalid token sentinel",
+			err:    model.ErrInvalidToken,
+			status: http.StatusUnauthorized,
+			level:  "level=WARN",
+			cause:  model.ErrInvalidToken.Error(),
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

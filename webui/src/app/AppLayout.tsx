@@ -1,4 +1,5 @@
 import { NavLink, Outlet } from 'react-router'
+import { ErrorBoundary } from '@/components/ui'
 
 export function AppLayout() {
   return (
@@ -19,7 +20,9 @@ export function AppLayout() {
         </nav>
       </header>
       <main className="mx-auto max-w-5xl px-6 py-10">
-        <Outlet />
+        <ErrorBoundary>
+          <Outlet />
+        </ErrorBoundary>
       </main>
     </div>
   )

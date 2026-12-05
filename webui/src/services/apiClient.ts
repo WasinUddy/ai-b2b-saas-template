@@ -1,36 +1,25 @@
-import createClient, { type Middleware } from 'openapi-fetch'
-import type { components, paths } from '@/types/api.gen'
+import createFetchClient, { type Middleware } from 'openapi-fetch'
+import createOpenApiQueryClient from 'openapi-react-query'
+import type { paths } from '@/types/api.gen'
+import {
+  ApiError,
+  buildApiError,
+  isErrorEnvelope,
+  type ApiErrorDetail,
+  type ApiErrorResponse,
+  type ApiPaths,
+  type ApiSchemas,
+  type ErrorEnvelope,
+} from './apiError'
 
-export type ApiPaths = paths
-export type ApiSchemas = components['schemas']
-export type ApiErrorDetail = ApiSchemas['handler.ErrorDetail']
-
-interface ErrorBody {
-  error?: { code?: string; message?: string; details?: ApiErrorDetail[] }
-}
-
-export class ApiError extends Error {
-  readonly status: number
-  readonly code: string
-  readonly details: ApiErrorDetail[]
-
-  constructor(status: number, code: string, message: string, details: ApiErrorDetail[] = []) {
-    super(message)
-    this.name = 'ApiError'
-    this.status = status
-    this.code = code
-    this.details = details
-  }
-}
+export { ApiError, type ApiErrorDetail, type ApiErrorResponse, type ApiPaths, type ApiSchemas }
 
 let bearerToken: string | null = null
 
-/** Sets or clears the optional Bearer token sent with local API requests. */
 export function setAuthToken(token: string | null): void {
   bearerToken = token
 }
 
-/** Returns the currently configured Bearer token, if any. */
 export function getAuthToken(): string | null {
   return bearerToken
 }
@@ -44,6 +33,41 @@ const authMiddleware: Middleware = {
   },
 }
 
+function parseJsonSafe(raw: string): unknown {
+  if (!raw) {
+    return undefined
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return parsed
+  } catch {
+    return undefined
+  }
+}
+
+const queryErrorNormalizerMiddleware: Middleware = {
+  async onResponse({ response }) {
+    if (response.ok) {
+      return undefined
+    }
+    const raw = await response.clone().text()
+    if (isErrorEnvelope(parseJsonSafe(raw))) {
+      return undefined
+    }
+    const fallback: ErrorEnvelope = {
+      error: {
+        code: 'UNKNOWN',
+        message: response.statusText || 'Request failed',
+      },
+    }
+    return new Response(JSON.stringify(fallback), {
+      status: response.status,
+      statusText: response.statusText,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  },
+}
+
 const defaultBaseUrl =
   typeof window !== 'undefined' &&
   typeof window.location?.origin === 'string' &&
@@ -51,42 +75,31 @@ const defaultBaseUrl =
     ? window.location.origin
     : 'http://localhost'
 
-/**
- * OpenAPI-typed client for every local backend endpoint declared in api/openapi.yaml.
- * Run `make generate` after changing Go handlers or DTOs to refresh `@/types/api.gen`.
- */
-export const apiClient = createClient<paths>({
+const sharedClientOptions = {
   baseUrl: defaultBaseUrl,
   headers: { Accept: 'application/json' },
-  fetch: (input) => globalThis.fetch(input),
-})
-apiClient.use(authMiddleware)
-
-function toApiError(response: Response, errorBody: unknown): ApiError {
-  const body =
-    typeof errorBody === 'object' && errorBody !== null ? (errorBody as ErrorBody) : undefined
-  const err = body?.error
-  return new ApiError(
-    response.status,
-    err?.code ?? 'UNKNOWN',
-    err?.message ?? (response.statusText || 'Request failed'),
-    err?.details,
-  )
+  fetch: (input: Request) => globalThis.fetch(input),
 }
 
-/**
- * Unwraps an `openapi-fetch` result, throwing `ApiError` when the HTTP status is not OK.
- *
- * Example:
- * ```ts
- * const health = unwrapApiResponse(await apiClient.GET('/healthz'))
- * ```
- */
+export const apiClient = createFetchClient<paths>(sharedClientOptions)
+apiClient.use(authMiddleware)
+
+const queryFetchClient = createFetchClient<paths>(sharedClientOptions)
+queryFetchClient.use(authMiddleware, queryErrorNormalizerMiddleware)
+
+export const apiQueryClient = createOpenApiQueryClient(queryFetchClient)
+
 export function unwrapApiResponse<T>(result: { data?: T; error?: unknown; response: Response }): T {
-  if (!result.response.ok) {
-    throw toApiError(result.response, result.error)
+  if (!result.response.ok || result.data === undefined) {
+    throw buildApiError(result.response, result.error)
   }
-  return result.data as T
+  return result.data
+}
+
+export function unwrapNoContent(result: { error?: unknown; response: Response }): void {
+  if (!result.response.ok) {
+    throw buildApiError(result.response, result.error)
+  }
 }
 
 export interface StreamEvent {
@@ -102,35 +115,33 @@ export interface StreamApiOptions {
   onEvent: (event: StreamEvent) => void
 }
 
-/**
- * Connects to a local Server-Sent Events endpoint declared in the generated OpenAPI paths.
- * Supports both GET and POST streams (such as LLM token streaming) and sends the Bearer token if set.
- */
-export async function streamApiEvents(path: keyof paths, options: StreamApiOptions): Promise<void> {
+function buildStreamHeaders(options: StreamApiOptions, hasBody: boolean): Headers {
   const headers = new Headers(options.headers)
   headers.set('Accept', 'text/event-stream')
   if (bearerToken && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${bearerToken}`)
   }
-  const hasBody = options.body !== undefined && options.body !== null
   if (hasBody && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
+  return headers
+}
 
+async function throwStreamError(response: Response): Promise<never> {
+  const raw = await response.text()
+  throw buildApiError(response, parseJsonSafe(raw))
+}
+
+export async function streamApiEvents(path: keyof paths, options: StreamApiOptions): Promise<void> {
+  const hasBody = options.body !== undefined && options.body !== null
   const response = await fetch(String(path), {
     method: options.method ?? 'GET',
-    headers,
+    headers: buildStreamHeaders(options, hasBody),
     body: hasBody ? JSON.stringify(options.body) : undefined,
     signal: options.signal,
   })
   if (!response.ok) {
-    let parsed: unknown
-    try {
-      parsed = await response.json()
-    } catch {
-      // Non-JSON error response; fall back to status text.
-    }
-    throw toApiError(response, parsed)
+    await throwStreamError(response)
   }
   if (!response.body) {
     return

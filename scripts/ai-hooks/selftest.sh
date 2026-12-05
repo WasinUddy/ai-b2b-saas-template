@@ -2,6 +2,11 @@
 # Feed recorded agent payloads through the shared hooks and check each output shape.
 set -euo pipefail
 
+if command -v git >/dev/null 2>&1; then
+  # shellcheck disable=SC2046
+  unset $(git rev-parse --local-env-vars)
+fi
+
 root=$(cd "$(dirname "$0")/../.." && pwd)
 hooks="$root/scripts/ai-hooks"
 data="$hooks/testdata"
@@ -194,3 +199,19 @@ if [[ -x "$root/webui/node_modules/.bin/prettier" ]]; then
     fail "post-edit left frontend file unformatted: $(cat "$ts_file")"
   fi
 fi
+
+# Verify every skill in .cursor/skills is symlinked (not duplicated) into .claude/skills and .agents/skills.
+for skill_dir in "$root/.cursor/skills"/*; do
+  [[ -d "$skill_dir" ]] || continue
+  skill_name=$(basename "$skill_dir")
+  for mirror_root in "$root/.claude/skills" "$root/.agents/skills"; do
+    mirror_link="$mirror_root/$skill_name"
+    if [[ ! -L "$mirror_link" ]]; then
+      fail "$mirror_link must be a symlink to ../../.cursor/skills/$skill_name"
+    fi
+    target=$(readlink "$mirror_link")
+    if [[ "$target" != "../../.cursor/skills/$skill_name" ]]; then
+      fail "$mirror_link points to $target, want ../../.cursor/skills/$skill_name"
+    fi
+  done
+done

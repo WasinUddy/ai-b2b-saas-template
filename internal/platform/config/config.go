@@ -8,27 +8,27 @@ import (
 )
 
 const (
-	defaultHTTPAddr      = ":8080"
-	defaultWebUIDir      = "webui/dist"
-	defaultDBDSN         = "file:app.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
-	defaultDBAutoMigrate = true
-	defaultAuthEnabled   = false
+	defaultHTTPAddr       = ":8080"
+	defaultHTTPBodyLimit  = 4 * 1024 * 1024
+	defaultWebUIDir       = "webui/dist"
+	defaultDBDSN          = "file:app.db?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
+	defaultDBMaxOpenConns = 1
+	defaultDBAutoMigrate  = true
+	defaultAuthEnabled    = false
 )
 
-// Config is the process configuration for the API.
 type Config struct {
-	HTTPAddr      string
-	DBDSN         string
-	DBAutoMigrate bool
-	// WebUIDir is the built frontend directory. Empty disables frontend serving.
-	WebUIDir string
-	// AuthEnabled toggles middleware.RequireAuth enforcement (disabled by default).
-	AuthEnabled bool
+	HTTPAddr         string
+	HTTPBodyLimit    int
+	CORSAllowOrigins string
+	DBDSN            string
+	DBMaxOpenConns   int
+	DBAutoMigrate    bool
+	WebUIDir         string
+	AuthEnabled      bool
+	RequestLogFile   string
 }
 
-// Load reads configuration from the environment and applies defaults.
-// An empty HTTP_ADDR or DB_DSN is rejected. An empty WEBUI_DIR disables
-// frontend serving.
 func Load() (Config, error) {
 	autoMigrate, err := envBool("DB_AUTO_MIGRATE", defaultDBAutoMigrate)
 	if err != nil {
@@ -38,14 +38,30 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	bodyLimit, err := envPositiveInt("HTTP_BODY_LIMIT", defaultHTTPBodyLimit)
+	if err != nil {
+		return Config{}, err
+	}
+	maxOpenConns, err := envPositiveInt("DB_MAX_OPEN_CONNS", defaultDBMaxOpenConns)
+	if err != nil {
+		return Config{}, err
+	}
 
 	cfg := Config{
-		HTTPAddr:      env("HTTP_ADDR", defaultHTTPAddr),
-		DBDSN:         env("DB_DSN", defaultDBDSN),
-		DBAutoMigrate: autoMigrate,
-		WebUIDir:      env("WEBUI_DIR", defaultWebUIDir),
-		AuthEnabled:   authEnabled,
+		HTTPAddr:         env("HTTP_ADDR", defaultHTTPAddr),
+		HTTPBodyLimit:    bodyLimit,
+		CORSAllowOrigins: env("CORS_ALLOW_ORIGINS", ""),
+		DBDSN:            env("DB_DSN", defaultDBDSN),
+		DBMaxOpenConns:   maxOpenConns,
+		DBAutoMigrate:    autoMigrate,
+		WebUIDir:         env("WEBUI_DIR", defaultWebUIDir),
+		AuthEnabled:      authEnabled,
+		RequestLogFile:   env("REQUEST_LOG_FILE", ""),
 	}
+	return validateConfig(cfg)
+}
+
+func validateConfig(cfg Config) (Config, error) {
 	if cfg.HTTPAddr == "" {
 		return Config{}, errors.New("empty HTTP_ADDR")
 	}
@@ -71,6 +87,21 @@ func envBool(key string, fallback bool) (bool, error) {
 	parsed, err := strconv.ParseBool(value)
 	if err != nil {
 		return false, fmt.Errorf("parse %s: %w", key, err)
+	}
+	return parsed, nil
+}
+
+func envPositiveInt(key string, fallback int) (int, error) {
+	value, ok := os.LookupEnv(key)
+	if !ok || value == "" {
+		return fallback, nil
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("parse %s: %w", key, err)
+	}
+	if parsed <= 0 {
+		return 0, fmt.Errorf("%s must be positive, got %d", key, parsed)
 	}
 	return parsed, nil
 }

@@ -10,6 +10,8 @@ definitions:
         type: array
       message:
         type: string
+      requestId:
+        type: string
     required:
     - code
     - message

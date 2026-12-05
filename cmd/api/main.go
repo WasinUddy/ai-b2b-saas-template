@@ -1,20 +1,16 @@
-// Package main is the composition root for the HTTP API.
-//
-// It wires configuration, SQLite, migrations, repositories, services, and
-// routes, then serves until the process is signaled to stop.
-//
-//	@title				AI B2B SaaS API
-//	@version			1.0
-//	@description		HTTP API for the AI B2B SaaS template.
-//	@BasePath			/
-//	@tag.name			health
-//	@tag.description	Process liveness and readiness.
+// @title				AI B2B SaaS API
+// @version			1.0
+// @description		HTTP API for the AI B2B SaaS template.
+// @BasePath			/
+// @tag.name			health
+// @tag.description	Process liveness and readiness.
 package main
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -45,8 +41,6 @@ func main() {
 	}
 }
 
-// webUIDir returns dir when it holds a built frontend, otherwise "" so the API
-// runs without one.
 func webUIDir(dir string, log *slog.Logger) string {
 	if dir == "" {
 		return ""
@@ -63,6 +57,18 @@ func run(log *slog.Logger) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
+	}
+
+	log, logCloser, err := configureRequestLogTee(log, cfg.RequestLogFile)
+	if err != nil {
+		return err
+	}
+	if logCloser != nil {
+		defer func() {
+			if closeErr := logCloser.Close(); closeErr != nil {
+				log.Error("close request log", slog.String("err", closeErr.Error()))
+			}
+		}()
 	}
 
 	db, err := database.Open(cfg)
@@ -87,8 +93,6 @@ func run(log *slog.Logger) error {
 
 	healthService := service.NewHealthService(gormrepo.NewHealthRepository(db))
 
-	// Auth middleware is disabled by default (AUTH_ENABLED=false).
-	// Pass a middleware.TokenVerifier implementation here when enabling auth.
 	var tokenVerifier middleware.TokenVerifier
 	if cfg.AuthEnabled {
 		log.Info("authentication middleware enabled")
@@ -96,26 +100,33 @@ func run(log *slog.Logger) error {
 
 	app := fiber.New(fiber.Config{
 		DisableStartupMessage: true,
+		BodyLimit:             cfg.HTTPBodyLimit,
 		ErrorHandler:          handler.NewErrorHandler(log),
 	})
 	handler.Register(app, handler.Dependencies{
-		Health:    handler.NewHealthHandler(healthService),
-		AuthGuard: middleware.RequireAuth(tokenVerifier, cfg.AuthEnabled),
-		Log:       log,
-		WebUIDir:  webUIDir(cfg.WebUIDir, log),
+		Health:           handler.NewHealthHandler(healthService),
+		AuthGuard:        middleware.RequireAuth(tokenVerifier, cfg.AuthEnabled),
+		Log:              log,
+		WebUIDir:         webUIDir(cfg.WebUIDir, log),
+		CORSAllowOrigins: cfg.CORSAllowOrigins,
 	})
 
 	return serveUntilSignal(app, cfg.HTTPAddr, log)
 }
 
 func serveUntilSignal(app *fiber.App, addr string, log *slog.Logger) error {
+	ln, err := net.Listen("tcp4", addr)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	log.Info("listening", slog.String("addr", ln.Addr().String()))
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	errCh := make(chan error, 1)
 	go func() {
-		log.Info("listening", slog.String("addr", addr))
-		if listenErr := app.Listen(addr); listenErr != nil {
+		if listenErr := app.Listener(ln); listenErr != nil {
 			errCh <- listenErr
 		}
 	}()

@@ -8,8 +8,51 @@ import reactRefresh from 'eslint-plugin-react-refresh'
 import globals from 'globals'
 import tseslint from 'typescript-eslint'
 
-// Layering, lowest to highest: types, services, hooks/components, features, pages, app.
-// Each zone lists what the layer must not import.
+const isAllowedComment = (comment) => {
+  const trimmed = comment.value.trim()
+  if (trimmed === 'prettier-ignore') {
+    return true
+  }
+  if (comment.type !== 'Line') {
+    return false
+  }
+  if (comment.value.startsWith('/ <reference ')) {
+    return true
+  }
+  return /^why:\s+\S/.test(trimmed)
+}
+
+const noCommentsPlugin = {
+  rules: {
+    'no-comments': {
+      meta: {
+        type: 'problem',
+        docs: {
+          description:
+            'Disallow comments; make code self-explanatory or encode constraints in types, tests, or lints.',
+        },
+        schema: [],
+      },
+      create(context) {
+        return {
+          Program() {
+            for (const comment of context.sourceCode.getAllComments()) {
+              if (isAllowedComment(comment)) {
+                continue
+              }
+              context.report({
+                loc: comment.loc,
+                message:
+                  'Comments are banned. Make code self-explanatory, encode constraints in types/tests/lints, or use `// why: <external constraint>` for unchangeable third-party or platform quirks.',
+              })
+            }
+          },
+        }
+      },
+    },
+  },
+}
+
 const forbid = (target, froms) =>
   froms.map((from) => ({
     target: `./src/${target}`,
@@ -17,11 +60,42 @@ const forbid = (target, froms) =>
     message: `${target} must not import from ${from}. See README "Layering".`,
   }))
 
+const layerZones = [
+  ...forbid('types', ['services', 'hooks', 'components', 'features', 'pages', 'app']),
+  ...forbid('services', ['hooks', 'components', 'features', 'pages', 'app']),
+  ...forbid('hooks', ['components', 'features', 'pages', 'app']),
+  ...forbid('components', ['features', 'pages', 'app']),
+  ...forbid('features', ['pages', 'app']),
+  ...forbid('pages', ['app']),
+]
+
+const featureBarrelPattern = {
+  regex: '^@/features/[^/]+/.+',
+  message: 'Import a feature through its index.ts: "@/features/<name>".',
+}
+
 const apiClientMessage =
   'Call local backend APIs through the OpenAPI-typed client in "@/services/apiClient" (generated via "make generate"). Do not call fetch or EventSource directly.'
 
+const apiClientLayerMessage =
+  'Direct apiClient imports are restricted to src/services/ and src/hooks/. Expose server state through TanStack Query hooks in src/hooks/.'
+
 export default tseslint.config(
-  { ignores: ['dist', 'coverage', 'src/types/api.gen.ts'] },
+  { ignores: ['dist', 'coverage', '.vitest', 'src/types/api.gen.ts'] },
+  {
+    linterOptions: {
+      reportUnusedDisableDirectives: 'error',
+    },
+  },
+  {
+    files: ['**/*.{js,ts,tsx}'],
+    plugins: {
+      local: noCommentsPlugin,
+    },
+    rules: {
+      'local/no-comments': 'error',
+    },
+  },
   {
     files: ['**/*.{ts,tsx}'],
     extends: [
@@ -41,31 +115,66 @@ export default tseslint.config(
       },
     },
     settings: {
-      'import-x/resolver-next': [createTypeScriptImportResolver()],
+      'import-x/resolver-next': [
+        createTypeScriptImportResolver({
+          project: `${import.meta.dirname}/tsconfig.json`,
+        }),
+      ],
     },
     rules: {
+      '@typescript-eslint/ban-ts-comment': 'error',
+      '@typescript-eslint/no-non-null-assertion': 'error',
+      '@typescript-eslint/switch-exhaustiveness-check': 'error',
       '@typescript-eslint/no-explicit-any': 'error',
+      complexity: ['error', { max: 15 }],
+      'max-depth': ['error', { max: 4 }],
+      'max-lines-per-function': ['error', { max: 60, skipBlankLines: true, skipComments: true }],
       'import-x/no-cycle': 'error',
       'import-x/no-restricted-paths': [
         'error',
         {
+          basePath: import.meta.dirname,
+          zones: layerZones,
+        },
+      ],
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [featureBarrelPattern],
+        },
+      ],
+    },
+  },
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/services/**', 'src/hooks/**', 'src/**/*.test.{ts,tsx}', 'src/test/**'],
+    rules: {
+      'import-x/no-restricted-paths': [
+        'error',
+        {
+          basePath: import.meta.dirname,
           zones: [
-            ...forbid('types', ['services', 'hooks', 'components', 'features', 'pages', 'app']),
-            ...forbid('services', ['hooks', 'components', 'features', 'pages', 'app']),
-            ...forbid('hooks', ['components', 'features', 'pages', 'app']),
-            ...forbid('components', ['features', 'pages', 'app']),
-            ...forbid('features', ['pages', 'app']),
-            ...forbid('pages', ['app']),
+            ...layerZones,
+            {
+              target: './src',
+              from: './src/services/apiClient.ts',
+              message: apiClientLayerMessage,
+            },
           ],
         },
       ],
       'no-restricted-imports': [
         'error',
         {
+          paths: [
+            { name: 'openapi-fetch', message: apiClientLayerMessage },
+            { name: 'openapi-react-query', message: apiClientLayerMessage },
+          ],
           patterns: [
+            featureBarrelPattern,
             {
-              regex: '^@/features/[^/]+/.+',
-              message: 'Import a feature through its index.ts: "@/features/<name>".',
+              regex: '(^|/)services/apiClient(\\.[cm]?tsx?)?$',
+              message: apiClientLayerMessage,
             },
           ],
         },
@@ -73,7 +182,6 @@ export default tseslint.config(
     },
   },
   {
-    // Local backend calls must go through the generated OpenAPI client.
     files: ['src/**/*.{ts,tsx}'],
     ignores: ['src/services/apiClient.ts', 'src/**/*.test.{ts,tsx}', 'src/test/**'],
     rules: {
@@ -92,8 +200,48 @@ export default tseslint.config(
     },
   },
   {
+    files: ['src/**/*.{ts,tsx}'],
+    ignores: ['src/**/*.test.{ts,tsx}', 'src/test/**'],
+    rules: {
+      'no-console': 'error',
+      '@typescript-eslint/consistent-type-assertions': ['error', { assertionStyle: 'never' }],
+    },
+  },
+  {
+    files: ['src/**/*.test.{ts,tsx}', 'src/test/**/*.{ts,tsx}'],
+    rules: {
+      'max-lines-per-function': 'off',
+    },
+  },
+  {
     files: ['*.js', '*.ts'],
     languageOptions: { globals: globals.node },
+  },
+  {
+    files: ['e2e/**/*.ts'],
+    languageOptions: { globals: globals.node },
+    rules: {
+      'no-empty-pattern': 'off',
+      'react-hooks/rules-of-hooks': 'off',
+      'react-hooks/exhaustive-deps': 'off',
+    },
+  },
+  {
+    files: ['e2e/**/*.e2e.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '@playwright/test',
+              message:
+                'Import test and expect from ./fixtures.ts so console errors, page errors, and axe-core violations fail the run.',
+            },
+          ],
+        },
+      ],
+    },
   },
   prettier,
 )

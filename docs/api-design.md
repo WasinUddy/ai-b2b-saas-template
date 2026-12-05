@@ -54,7 +54,7 @@ These conventions apply to every public HTTP endpoint. `make check` enforces the
 - Use a request DTO for each endpoint. Do not bind a request body to a database or domain model.
 - Declare required, optional, nullable, and defaulted fields in the DTO tags.
 - Validate input at the boundary and return field-specific errors.
-- Give every exported request field a `json` or `query` tag and a `validate` tag that includes `required` or `omitempty`.
+- Give every exported request field a `json`, `query`, or `params` tag and a `validate` tag that includes `required` or `omitempty`.
 - Give every exported response field a `json` tag.
 
 ```json
@@ -73,6 +73,7 @@ Keep response shapes consistent. Do not expose database models, internal IDs, or
   "error": {
     "code": "INVALID_ARGUMENT",
     "message": "The request is invalid.",
+    "requestId": "019c4d1f2a9b4801",
     "details": [
       {
         "field": "checkInDate",
@@ -87,13 +88,13 @@ Stable codes are `INVALID_ARGUMENT`, `UNAUTHENTICATED`, `PERMISSION_DENIED`, `NO
 
 ### Logging errors
 
-Every error is logged once, at the HTTP edge, by `NewErrorHandler` in `internal/handler/errors.go`. A 5xx logs at error level and anything else at warn. Each line includes the full cause chain, the status, the code, the method, and the path. `recover` turns panics into errors, so they reach the same handler.
+Every error is logged once, at the HTTP edge, by `NewErrorHandler` in `internal/handler/errors.go`. A 5xx logs at error level and anything else at warn. Each line includes the full cause chain, the status, the code, the method, the path, and `request_id` (matching the `X-Request-Id` header and `error.requestId`). `recover` turns panics into errors, so they reach the same handler.
 
 - `model`, `repository`, `service`, and `platform` never log. They return the error, wrapped with `fmt.Errorf("context: %w", err)`. Only `cmd`, `handler`, and `middleware` receive a `*slog.Logger` through dependency injection.
 - A handler that maps an error to a client response keeps the original error as the cause: `newAPIError(status, message, err)`. The cause is logged and never sent to the client.
 - Do not log and then return the same error. That logs it twice.
 
-Write JSON with `respond`. Return an empty success with `noContent`. Parse JSON with `bindJSON` and query parameters with `bindQuery`. Do not call `c.JSON`, `c.BodyParser`, `c.QueryParser`, or build a `fiber.Map` from a handler.
+Write JSON with `respond`. Return an empty success with `noContent`. Parse JSON with `bindJSON`, query parameters with `bindQuery`, and path parameters with `bindParams`. Use `clampPageSize`, `encodePageToken`, and `decodePageToken` for cursor pagination. Do not call `c.JSON`, `c.BodyParser`, `c.QueryParser`, `c.ParamsParser`, or build a `fiber.Map` from a handler.
 
 ## Collections and retries
 
@@ -125,8 +126,8 @@ Standard REST JSON endpoints use `bindJSON`/`bindQuery` and `respond`/`noContent
 3. Add the use case in `internal/service` and a unit test with a fake repository.
 4. Add a handler request DTO and a response DTO in `internal/handler`.
 5. Annotate the handler with `@Summary`, `@Description`, `@Tags`, `@ID`, `@Param`, `@Success`, `@Failure` referencing `ErrorResponse`, and `@Router`.
-6. Call `bindJSON` or `bindQuery`, then `respond` or `noContent`.
-7. Run `make generate` and commit `api/swagger.yaml`.
+6. Call `bindJSON`, `bindQuery`, or `bindParams`, then `respond` or `noContent` (or run `make scaffold ARGS="--name <resource>"` to generate the full slice).
+7. Run `make generate` and commit `api/swagger.yaml`, `api/openapi.yaml`, and `webui/src/types/api.gen.ts`.
 8. Add a row to the contract test in `internal/handler/contract_test.go`.
 9. Run `make check`.
 
@@ -142,7 +143,8 @@ Standard REST JSON endpoints use `bindJSON`/`bindQuery` and `respond`/`noContent
 | Handler DTOs, not domain or database types | `apilint` `dto-only-responses`, `dto-only-requests`, `model-no-wire-tags` |
 | Explicit required and optional fields | `apilint` `dto-explicit-fields`; swag `--requiredByDefault` |
 | Swag annotations on handlers | `apilint` `handler-annotated` |
-| No `fiber.Map`, direct `JSON`, `BodyParser`, or `QueryParser` | golangci-lint `forbidigo` |
+| No prose or boilerplate comments | `apilint` `no-comments` (allows only `//go:...`, `//nolint:<linter> // reason`, Swag `// @...` in `cmd/api/main.go` and `internal/handler`, generated headers, and `// why: <external constraint>`) |
+| No `fiber.Map`, direct `JSON`, `BodyParser`, `QueryParser`, or `ParamsParser` | golangci-lint `forbidigo` |
 | JSON tags on encoded structs | golangci-lint `musttag` |
 | Spec matches the annotations | `make api-check` |
 | Routes, status codes, and bodies match the spec | `internal/handler/contract_test.go` |
